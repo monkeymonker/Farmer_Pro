@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
-from app.core.models import Result, ResultStatus
+from app.core.models import Result, ResultStatus, ColumnDef
 from app.storage.exporters import get_columns, CsvExporter, JsonExporter, XlsxExporter
 from app.ui.widgets.empty_state import EmptyState
 from app.i18n import tr, i18n
@@ -28,6 +28,29 @@ _STATUS_BG = {
 _ALT_ROW_COLOR = QColor(255, 255, 255, 6)
 
 
+def _format_cell(value, col_def: ColumnDef | None) -> str:
+    """Apply ColumnDef.fmt to a value.  Returns plain str(value) on failure."""
+    if col_def is None or not col_def.fmt:
+        return str(value) if value is not None else ""
+    try:
+        return col_def.fmt.format(value)
+    except (ValueError, TypeError, KeyError):
+        return str(value) if value is not None else ""
+
+
+class _NumericItem(QTableWidgetItem):
+    """QTableWidgetItem that sorts numerically instead of lexicographically."""
+
+    def __init__(self, text: str, sort_value: float) -> None:
+        super().__init__(text)
+        self._sort_value = sort_value
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:  # type: ignore[override]
+        if isinstance(other, _NumericItem):
+            return self._sort_value < other._sort_value
+        return super().__lt__(other)
+
+
 class ResultsTable(QWidget):
     """Таблица результатов с поиском, фильтром, статус-бейджами и empty state."""
 
@@ -35,6 +58,8 @@ class ResultsTable(QWidget):
         super().__init__(parent)
         self._results: list[Result] = []
         self._columns: list[str] = ["item", "status"]
+        self._schema: list[ColumnDef] = []        # set via set_schema(); empty = auto-derive
+        self._schema_map: dict[str, ColumnDef] = {}
 
         # Search bar
         self._search = QLineEdit()
@@ -49,6 +74,7 @@ class ResultsTable(QWidget):
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QTableWidget.SelectRows)
         self._table.setShowGrid(False)
+        self._table.setSortingEnabled(True)
 
         # Empty state
         self._empty = EmptyState(
@@ -117,14 +143,32 @@ class ResultsTable(QWidget):
             subtitle=tr("empty_results_subtitle"),
         )
 
+    # ── Schema management ──
+
+    def set_schema(self, schema: list[ColumnDef]) -> None:
+        """Set column schema from a module.  Call before adding rows."""
+        self._schema = [c for c in schema if c.visible]
+        self._schema_map = {c.key: c for c in self._schema}
+        if self._schema:
+            self._columns = [c.key for c in self._schema]
+            self._table.setColumnCount(len(self._columns))
+            self._table.setHorizontalHeaderLabels([c.label for c in self._schema])
+
+    # ── Row management ──
+
     def add_row(self, result: Result) -> None:
         self._results.append(result)
         self._stack.setCurrentIndex(1)  # show table
 
-        if not self._table.columnCount() or (result.data and self._columns == ["item", "status"]):
-            self._columns = get_columns(self._results)
-            self._table.setColumnCount(len(self._columns))
-            self._table.setHorizontalHeaderLabels(self._columns)
+        # If no schema was set, fall back to legacy auto-derive
+        if not self._schema:
+            if not self._table.columnCount() or (result.data and self._columns == ["item", "status"]):
+                self._columns = get_columns(self._results)
+                self._table.setColumnCount(len(self._columns))
+                self._table.setHorizontalHeaderLabels(self._columns)
+
+        # Temporarily disable sorting while inserting to avoid index issues
+        self._table.setSortingEnabled(False)
 
         row = self._table.rowCount()
         self._table.insertRow(row)
@@ -132,8 +176,20 @@ class ResultsTable(QWidget):
         row_data.update(result.data)
 
         for col_idx, col in enumerate(self._columns):
-            cell_text = str(row_data.get(col, ""))
-            item = QTableWidgetItem(cell_text)
+            raw_value = row_data.get(col, "")
+            col_def = self._schema_map.get(col)
+            cell_text = _format_cell(raw_value, col_def)
+
+            # Create numeric-sortable item when schema says so
+            if col_def and col_def.sort_type == "numeric":
+                try:
+                    sort_val = float(raw_value) if raw_value != "" else 0.0
+                except (ValueError, TypeError):
+                    sort_val = 0.0
+                item = _NumericItem(cell_text, sort_val)
+            else:
+                item = QTableWidgetItem(cell_text)
+
             item.setTextAlignment(Qt.AlignCenter)
 
             # Color status column
@@ -147,6 +203,8 @@ class ResultsTable(QWidget):
                     item.setBackground(bg)
 
             self._table.setItem(row, col_idx, item)
+
+        self._table.setSortingEnabled(True)
 
         if any(r.data.get("quality") for r in self._results):
             self._quality_filter.setVisible(True)
@@ -189,6 +247,9 @@ class ResultsTable(QWidget):
         self._table.setRowCount(0)
         self._table.setColumnCount(0)
         self._columns = ["item", "status"]
+        # Reset schema — will be re-set by main_window on next start
+        self._schema = []
+        self._schema_map = {}
         self._quality_filter.setCurrentIndex(0)
         self._quality_filter.setVisible(False)
         self._export_csv.setVisible(False)
