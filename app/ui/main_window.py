@@ -231,9 +231,11 @@ class MainWindow(QMainWindow):
             return
         if not self._start_btn.isEnabled():
             return
-        from app.integrations.analytics import track
-        track("module_started", {"module": self._current_module.name})
         self._results_table.clear_results()
+        # Apply module column schema before any rows arrive
+        schema = self._current_module.column_schema()
+        if schema:
+            self._results_table.set_schema(schema)
         self._start_btn.setEnabled(False)
         self._stop_btn.setEnabled(True)
 

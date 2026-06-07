@@ -6,7 +6,7 @@ from typing import AsyncIterator
 from PySide6.QtCore import QObject, Signal
 
 from app.core.base_module import BaseModule
-from app.core.models import RunContext, Result, ResultStatus
+from app.core.models import RunContext, Result, ResultStatus, ColumnDef
 from app.integrations.debank_client import DeBankClient
 from app.integrations.proxy_utils import ProxyRotator
 
@@ -67,20 +67,37 @@ def _check_wallet_sync(
             tokens_data.sort(key=lambda x: x["value"], reverse=True)
 
             chains = sorted({t["chain"] for t in tokens_data})
+
+            # Native asset total (ETH, BNB, MATIC, etc.)
+            native_usd = round(sum(
+                _asset_value_usd(t) for t in tokens
+                if _is_native_asset(t)
+            ), 2)
+
             top_tokens = ", ".join(
                 f"{t['symbol']}(${t['value']:.2f})" for t in tokens_data[:3]
             )
+
+            # Value per chain for top_chain_usd
+            chain_totals: dict[str, float] = {}
+            for t in tokens_data:
+                chain_totals[t["chain"]] = chain_totals.get(t["chain"], 0) + t["value"]
+            if chain_totals:
+                best_chain = max(chain_totals, key=chain_totals.get)  # type: ignore[arg-type]
+                top_chain_usd = f"{best_chain}: ${chain_totals[best_chain]:.0f}"
+            else:
+                top_chain_usd = ""
 
             return Result(
                 item=address,
                 status=ResultStatus.OK,
                 data={
-                    "total_usd":  round(total_usd, 2),
-                    "tokens_usd": round(tokens_usd, 2),
-                    "tokens":     len(tokens_data),
-                    "chains":     ", ".join(chains),
-                    "top_tokens": top_tokens,
-                    "_detail":    {"tokens_data": tokens_data},
+                    "total_usd":      round(total_usd, 2),
+                    "native_usd":     native_usd,
+                    "top_tokens":     top_tokens,
+                    "active_chains":  ", ".join(chains),
+                    "top_chain_usd":  top_chain_usd,
+                    "_detail":        {"tokens_data": tokens_data},
                 },
             )
         except Exception as e:
@@ -101,6 +118,17 @@ class _EvmSignals(QObject):
 
 class EvmBalanceCheckerModule(BaseModule):
     name = "EVM Balance"
+
+    def column_schema(self) -> list[ColumnDef]:
+        return [
+            ColumnDef(key="item",           label="Address",      width=200),
+            ColumnDef(key="status",         label="Status"),
+            ColumnDef(key="total_usd",      label="Total $",      fmt="${:.2f}", sort_type="numeric"),
+            ColumnDef(key="native_usd",     label="Native $",     fmt="${:.2f}", sort_type="numeric"),
+            ColumnDef(key="top_tokens",     label="Top Tokens"),
+            ColumnDef(key="active_chains",  label="Chains"),
+            ColumnDef(key="top_chain_usd",  label="Top Chain"),
+        ]
 
     def __init__(self) -> None:
         from app.ui.module_views.evm_balance_view import EvmBalanceConfigWidget
