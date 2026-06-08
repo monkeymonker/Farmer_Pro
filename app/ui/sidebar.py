@@ -5,7 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import (
     Qt, Signal, QSize, QPropertyAnimation, QEasingCurve, Property,
 )
-from PySide6.QtGui import QIcon, QColor, QPainter
+from PySide6.QtGui import QIcon, QColor, QPainter, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QPushButton, QLabel, QSizePolicy,
 )
@@ -42,13 +42,21 @@ class _SidebarButton(QPushButton):
             self.setIconSize(QSize(22, 22))
 
         self.setText(module.name)
+        self.setToolTip(module.name)
         self._status: str = ""  # "", "running", "done", "error"
+        self._progress_text: str = ""  # "12/50"
 
     def set_status(self, status: str) -> None:
         self._status = status
+        self._progress_text = ""
         self.setProperty("runStatus", status)
         self.style().unpolish(self)
         self.style().polish(self)
+        self.update()
+
+    def set_progress(self, done: int, total: int) -> None:
+        """Update running progress display."""
+        self._progress_text = f"{done}/{total}"
         self.update()
 
     def paintEvent(self, event):
@@ -66,9 +74,23 @@ class _SidebarButton(QPushButton):
         if color:
             painter.setBrush(color)
             painter.setPen(Qt.NoPen)
-            x = self.width() - 14
-            y = 8
-            painter.drawEllipse(x, y, 8, 8)
+            # Bigger dot: 10x10 instead of 8x8
+            x = self.width() - 16
+            y = 6
+            painter.drawEllipse(x, y, 10, 10)
+
+            # Show progress text next to dot when running
+            if self._progress_text and self._status == "running":
+                painter.setPen(QColor(245, 245, 247, 140))
+                font = QFont()
+                font.setPointSize(7)
+                font.setWeight(QFont.DemiBold)
+                painter.setFont(font)
+                painter.drawText(
+                    x - 50, y, 48, 12,
+                    Qt.AlignRight | Qt.AlignVCenter,
+                    self._progress_text,
+                )
         painter.end()
 
 
@@ -114,6 +136,7 @@ class Sidebar(QWidget):
         self._toggle_btn.setObjectName("sidebarToggle")
         self._toggle_btn.setFixedSize(32, 32)
         self._toggle_btn.setCursor(Qt.PointingHandCursor)
+        self._toggle_btn.setToolTip(tr("sidebar_collapse_tooltip"))
         self._toggle_btn.clicked.connect(self._toggle_collapse)
         layout.addWidget(self._toggle_btn, alignment=Qt.AlignCenter)
 
@@ -140,8 +163,13 @@ class Sidebar(QWidget):
         self._anim.setEndValue(target)
         self._anim.start()
         self._toggle_btn.setText("◀" if self._expanded else "▶")
+        self._toggle_btn.setToolTip(
+            tr("sidebar_collapse_tooltip") if self._expanded
+            else tr("sidebar_expand_tooltip")
+        )
         for btn in self._buttons:
             btn.setText(btn.module.name if self._expanded else "")
+            # Tooltip always shows module name (critical when collapsed)
         self._title.setVisible(self._expanded)
 
     def set_module_status(self, module: BaseModule, status: str) -> None:
@@ -149,6 +177,13 @@ class Sidebar(QWidget):
         for btn in self._buttons:
             if btn.module is module:
                 btn.set_status(status)
+                break
+
+    def set_module_progress(self, module: BaseModule, done: int, total: int) -> None:
+        """Update live progress counter on running module."""
+        for btn in self._buttons:
+            if btn.module is module:
+                btn.set_progress(done, total)
                 break
 
     def select_module(self, index: int) -> None:

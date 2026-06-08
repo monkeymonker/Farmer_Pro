@@ -566,15 +566,15 @@ QToolTip {
 #mainProgress {
   background: rgba(255,255,255,0.04);
   border: none;
-  border-radius: 2px;
+  border-radius: 3px;
 }
 #mainProgress::chunk {
   background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
     stop:0 #0A84FF, stop:1 #5AC8FA);
-  border-radius: 2px;
+  border-radius: 3px;
 }
 #progressLabel {
   font-size: 9pt;
-  color: rgba(245,245,247,0.50);
+  color: rgba(245,245,247,0.55);
   font-weight: 600;
 }

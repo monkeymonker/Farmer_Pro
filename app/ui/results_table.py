@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem,
-    QLineEdit, QPushButton, QHeaderView, QLabel, QComboBox, QStackedWidget,
+    QLineEdit, QLabel, QStackedWidget,
 )
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
 from app.core.models import Result, ResultStatus, ColumnDef
-from app.storage.exporters import get_columns, CsvExporter, JsonExporter, XlsxExporter
+from app.storage.exporters import get_columns
 from app.ui.widgets.empty_state import EmptyState
 from app.i18n import tr, i18n
 
@@ -25,7 +25,12 @@ _STATUS_BG = {
     "skip":  QColor(240, 192, 64, 25),
 }
 
-_ALT_ROW_COLOR = QColor(255, 255, 255, 6)
+# Row-level background tinting by status
+_ROW_BG = {
+    "ok":    QColor(48, 209, 88, 10),
+    "error": QColor(255, 69, 58, 10),
+    "skip":  QColor(240, 192, 64, 10),
+}
 
 
 def _format_cell(value, col_def: ColumnDef | None) -> str:
@@ -52,7 +57,7 @@ class _NumericItem(QTableWidgetItem):
 
 
 class ResultsTable(QWidget):
-    """Таблица результатов с поиском, фильтром, статус-бейджами и empty state."""
+    """Таблица результатов с поиском, статус-бейджами, row coloring и empty state."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -70,6 +75,7 @@ class ResultsTable(QWidget):
         # Table
         self._table = QTableWidget()
         self._table.setAlternatingRowColors(True)
+        from PySide6.QtWidgets import QHeaderView
         self._table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self._table.verticalHeader().setVisible(False)
         self._table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -89,55 +95,29 @@ class ResultsTable(QWidget):
         self._stack.addWidget(self._table)      # index 1
         self._stack.setCurrentIndex(0)
 
-        # Quality filter
-        self._quality_filter = QComboBox()
-        self._quality_filter.addItem(tr("filter_all"), "all")
-        for q in ("high", "medium", "low"):
-            self._quality_filter.addItem(q, q)
-        self._quality_filter.setVisible(False)
-
-        # Export buttons
-        self._export_csv = QPushButton()
-        self._export_json = QPushButton()
-        self._export_xlsx = QPushButton()
-        self._export_csv.clicked.connect(self._on_export_csv)
-        self._export_json.clicked.connect(self._on_export_json)
-        self._export_xlsx.clicked.connect(self._on_export_xlsx)
-        self._export_csv.setVisible(False)
-        self._export_json.setVisible(False)
-        self._export_xlsx.setVisible(False)
-
-        # Footer stats
+        # Footer stats (no export buttons — export is in config panel)
         self._total_label = QLabel("")
         self._total_label.setVisible(False)
         self._stats_label = QLabel("")
         self._stats_label.setObjectName("statsLabel")
         self._stats_label.setVisible(False)
 
-        btn_row = QHBoxLayout()
-        btn_row.addWidget(self._quality_filter)
-        btn_row.addWidget(self._export_csv)
-        btn_row.addWidget(self._export_json)
-        btn_row.addWidget(self._export_xlsx)
-        btn_row.addStretch()
-        btn_row.addWidget(self._stats_label)
-        btn_row.addWidget(self._total_label)
+        footer_row = QHBoxLayout()
+        footer_row.addStretch()
+        footer_row.addWidget(self._stats_label)
+        footer_row.addWidget(self._total_label)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._search)
         layout.addWidget(self._stack)
-        layout.addLayout(btn_row)
+        layout.addLayout(footer_row)
 
         self.retranslate_ui()
         i18n.language_changed.connect(self.retranslate_ui)
 
     def retranslate_ui(self) -> None:
         self._search.setPlaceholderText(tr("search_placeholder"))
-        self._export_csv.setText(tr("export_csv_btn"))
-        self._export_json.setText(tr("export_json_btn"))
-        self._export_xlsx.setText(tr("export_xlsx_btn"))
-        self._quality_filter.setItemText(0, tr("filter_all"))
         self._empty.set_texts(
             title=tr("empty_results_title"),
             subtitle=tr("empty_results_subtitle"),
@@ -175,6 +155,9 @@ class ResultsTable(QWidget):
         row_data = {"item": result.item, "status": result.status.value}
         row_data.update(result.data)
 
+        # Determine row background color by status
+        row_bg = _ROW_BG.get(result.status.value)
+
         for col_idx, col in enumerate(self._columns):
             raw_value = row_data.get(col, "")
             col_def = self._schema_map.get(col)
@@ -192,7 +175,7 @@ class ResultsTable(QWidget):
 
             item.setTextAlignment(Qt.AlignCenter)
 
-            # Color status column
+            # Color status column specifically
             if col == "status":
                 status_val = result.status.value
                 fg = _STATUS_COLORS.get(status_val)
@@ -201,16 +184,13 @@ class ResultsTable(QWidget):
                     item.setForeground(fg)
                 if bg:
                     item.setBackground(bg)
+            elif row_bg:
+                # Tint entire row with subtle status color
+                item.setBackground(row_bg)
 
             self._table.setItem(row, col_idx, item)
 
         self._table.setSortingEnabled(True)
-
-        if any(r.data.get("quality") for r in self._results):
-            self._quality_filter.setVisible(True)
-        self._export_csv.setVisible(True)
-        self._export_json.setVisible(True)
-        self._export_xlsx.setVisible(True)
         self._update_total()
         self._update_stats()
 
@@ -250,11 +230,6 @@ class ResultsTable(QWidget):
         # Reset schema — will be re-set by main_window on next start
         self._schema = []
         self._schema_map = {}
-        self._quality_filter.setCurrentIndex(0)
-        self._quality_filter.setVisible(False)
-        self._export_csv.setVisible(False)
-        self._export_json.setVisible(False)
-        self._export_xlsx.setVisible(False)
         self._total_label.setVisible(False)
         self._stats_label.setVisible(False)
         self._stack.setCurrentIndex(0)  # show empty state
@@ -267,27 +242,3 @@ class ResultsTable(QWidget):
                 for col in range(self._table.columnCount())
             )
             self._table.setRowHidden(row, not match)
-
-    def _filtered_results(self) -> list[Result]:
-        quality = self._quality_filter.currentData()
-        if quality == "all":
-            return self._results
-        return [r for r in self._results if r.data.get("quality") == quality]
-
-    def _on_export_csv(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(self, tr("save_csv"), "results.csv", "CSV (*.csv)")
-        if path:
-            CsvExporter().export(self._filtered_results(), path)
-
-    def _on_export_json(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(self, tr("save_json"), "results.json", "JSON (*.json)")
-        if path:
-            JsonExporter().export(self._filtered_results(), path)
-
-    def _on_export_xlsx(self) -> None:
-        from PySide6.QtWidgets import QFileDialog
-        path, _ = QFileDialog.getSaveFileName(self, tr("save_xlsx"), "results.xlsx", "Excel (*.xlsx)")
-        if path:
-            XlsxExporter().export(self._filtered_results(), path)
